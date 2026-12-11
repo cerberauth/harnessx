@@ -621,7 +621,7 @@ checks, err := embed.Checks(pack.Checks(), embed.Options{
 })
 ```
 
-See the [Check Packs guide](./docs/guides/check-packs.mdx) and [`examples/check-pack`](./examples/check-pack/main.go).
+See the [Check Packs guide](https://www.cerberauth.com/docs/libraries/harnessx/guides/check-packs/) and [`examples/check-pack`](./examples/check-pack/main.go).
 
 ### Out-of-band Callbacks
 
@@ -636,7 +636,7 @@ if hit, ok := callback.WaitReceived(ctx, l, id, 5*time.Second); ok {
 }
 ```
 
-See the [Out-of-band Callbacks guide](./docs/guides/callback.mdx) for the polling contract, network requirements and authorisation notice.
+See the [Out-of-band Callbacks guide](https://www.cerberauth.com/docs/libraries/harnessx/guides/callback/) for the polling contract, network requirements and authorisation notice.
 
 ---
 
@@ -659,7 +659,7 @@ bola := harnessx.Check{
 }
 ```
 
-See the [Multiple Identities guide](./docs/guides/identities.mdx) and [`examples/multi-identity`](./examples/multi-identity/main.go).
+See the [Multiple Identities guide](https://www.cerberauth.com/docs/libraries/harnessx/guides/identities/) and [`examples/multi-identity`](./examples/multi-identity/main.go).
 
 ## Examples
 
