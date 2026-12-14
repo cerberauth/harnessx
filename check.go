@@ -81,8 +81,13 @@ const (
 //
 // Identities is filled the same way with the identity, or ordered identity
 // pair, of a check with an IdentityMode.
+//
+// FindingID names the finding type observed. It must be one the check declares
+// in Check.Findings; the engine fills an empty one when the check declares a
+// single finding, and rejects the observation otherwise.
 type Observation struct {
 	CheckID     CheckID
+	FindingID   FindingID
 	ResourceID  string
 	Variant     string
 	Identities  []string
@@ -114,6 +119,16 @@ type Result struct {
 	// Identities is the identity, or ordered identity pair, the result was
 	// produced as; empty for a check without an IdentityMode.
 	Identities []string
+
+	// Findings is the outcome of each finding type the check declares.
+	Findings []FindingResult
+	// Requests is how many requests the run made (see AddRequests).
+	Requests int
+	// CoveredBy is the check whose observations covered this one, when it
+	// was skipped by short-circuit or by the intrusive rule.
+	CoveredBy CheckID
+	// ShortCircuit records the short-circuit decision taken on this result.
+	ShortCircuit ShortCircuitOutcome
 }
 
 // ResultStatus classifies a Result; see Result.Status.
@@ -159,6 +174,7 @@ type Attempt struct {
 	Duration     time.Duration
 	Data         any
 	Err          error
+	Requests     int
 }
 
 // ResultStore is a read-only view of the results recorded so far. A check's
@@ -235,19 +251,20 @@ type Check struct {
 	ID          CheckID
 	Name        string
 	Description string
-	Link        string
 	Tags        []string
 	DependsOn   []CheckID
 	Conditions  []Condition
 
-	// Security metadata, mirrored from checkdef.CheckDef. Purely
-	// descriptive — the engine only reads these for run-time check
-	// selection (see WithMinCVSSScore, WithCWEID, WithOWASP, ...).
-	CVSSVector string
-	CVSSScore  float64
-	CWEID      string
-	CAPECID    string
-	OWASP      string
+	// Findings are the finding types the check can report; a check without
+	// any is reconnaissance. Run-time selection (WithMinCVSSScore, WithCWEID,
+	// ...) and coverage work on them.
+	Findings []Finding
+	// Cost is the approximate cost of one run, see Cost.
+	Cost Cost
+	// Intrusive marks a check whose probes change state on the target (cache
+	// poisoning, races). It runs after the non-intrusive checks it overlaps
+	// and is skipped when one of them already observed all its findings.
+	Intrusive bool
 
 	Skip SkipDecision
 
@@ -311,6 +328,24 @@ func (c Check) validate() error {
 	}
 	if c.IdentityMode != IdentitiesNone && len(c.Variants) > 0 {
 		return fmt.Errorf("harnessx: check %q sets both Variants and an IdentityMode", c.ID)
+	}
+	switch c.Cost.Weight {
+	case "", WeightLight, WeightMedium, WeightHeavy:
+	default:
+		return fmt.Errorf("harnessx: check %q has invalid cost weight %q", c.ID, c.Cost.Weight)
+	}
+	if c.Cost.Requests < 0 {
+		return fmt.Errorf("harnessx: check %q has a negative cost", c.ID)
+	}
+	seenFinding := map[FindingID]bool{}
+	for _, f := range c.Findings {
+		if f.ID == "" {
+			return fmt.Errorf("harnessx: check %q declares a finding without ID", c.ID)
+		}
+		if seenFinding[f.ID] {
+			return fmt.Errorf("harnessx: check %q declares finding %q twice", c.ID, f.ID)
+		}
+		seenFinding[f.ID] = true
 	}
 	if c.Scope == ScopeGlobal && c.Skip.resourceFn != nil {
 		return fmt.Errorf("harnessx: check %q has ScopeGlobal but a per-resource Skip decision (SkipResourceWhen); use SkipWhen", c.ID)

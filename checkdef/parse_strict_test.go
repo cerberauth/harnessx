@@ -11,9 +11,9 @@ const (
 	formatTOML = "toml"
 	tagOne     = "one"
 
-	validYAML = "id: a\nname: A\ntags: [x]\ndepends_on: [b]\ncvss_score: 7.5\nextra:\n  anything: goes\n"
-	validJSON = `{"id":"a","name":"A","tags":["x"],"depends_on":["b"],"cvss_score":7.5,"extra":{"anything":"goes"}}`
-	validTOML = "id = \"a\"\nname = \"A\"\ntags = [\"x\"]\ndepends_on = [\"b\"]\ncvss_score = 7.5\n[extra]\nanything = \"goes\"\n"
+	validYAML = "id: a\nname: A\ntags: [x]\ndepends_on: [b]\nfindings: [f]\nextra:\n  anything: goes\n"
+	validJSON = `{"id":"a","name":"A","tags":["x"],"depends_on":["b"],"findings":["f"],"extra":{"anything":"goes"}}`
+	validTOML = "id = \"a\"\nname = \"A\"\ntags = [\"x\"]\ndepends_on = [\"b\"]\nfindings = [\"f\"]\n[extra]\nanything = \"goes\"\n"
 )
 
 type parser struct {
@@ -56,7 +56,7 @@ func TestParseCheckDef_UnknownKeyIsAnError(t *testing.T) {
 func TestParseCheckDef_InvalidDefinitionIsAnError(t *testing.T) {
 	cases := map[string][2]string{
 		formatYAML: {"name: no id\n", "id is required"},
-		formatJSON: {`{"id":"a","cvss_score":11}`, "cvss_score"},
+		formatJSON: {`{"id":"a","cost":{"weight":"huge"}}`, "cost.weight"},
 		formatTOML: {"id = \"a\"\ndepends_on = [\"a\"]\n", "lists the check itself"},
 	}
 	byName := map[string]parser{}
@@ -106,17 +106,17 @@ func TestMustParseCheckDef_PanicsOnUnknownKey(t *testing.T) {
 }
 
 func TestCheckDef_Validate(t *testing.T) {
-	ok := CheckDef{ID: "a", CVSSScore: 10, DependsOn: []string{"b"}, Tags: []string{"t"}}
+	ok := CheckDef{ID: "a", DependsOn: []string{"b"}, Tags: []string{"t"}, Findings: []string{"f"}, Cost: CostDef{Requests: 1, Weight: "medium"}}
 	if err := ok.Validate(); err != nil {
 		t.Errorf("valid definition: %v", err)
 	}
 
-	bad := CheckDef{ID: " ", CVSSScore: -1, DependsOn: []string{"", " "}, Tags: []string{""}}
+	bad := CheckDef{ID: " ", DependsOn: []string{"", " "}, Tags: []string{""}, Findings: []string{"f", "f"}, Cost: CostDef{Requests: -1, Weight: "huge"}}
 	err := bad.Validate()
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	for _, want := range []string{"id is required", "cvss_score", "depends_on has an empty entry", "tags has an empty entry"} {
+	for _, want := range []string{"id is required", "findings lists", "cost.weight", "cost.requests", "depends_on has an empty entry", "tags has an empty entry"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q (all problems should be reported)", err, want)
 		}

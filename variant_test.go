@@ -383,7 +383,7 @@ func TestEngine_Variants_ResourceScope(t *testing.T) {
 func TestEngine_Variants_GlobalScope_MissingRunVariant(t *testing.T) {
 	e := New(WithDefaultTimeout(time.Second))
 	chk := Check{
-		ID:       "broken",
+		ID:       idBroken,
 		Scope:    ScopeGlobal,
 		Variants: []string{"a"},
 	}
@@ -395,7 +395,7 @@ func TestEngine_Variants_GlobalScope_MissingRunVariant(t *testing.T) {
 func TestEngine_Variants_ResourceScope_MissingRunResourceVariant(t *testing.T) {
 	e := New(WithDefaultTimeout(time.Second))
 	chk := Check{
-		ID:       "broken",
+		ID:       idBroken,
 		Scope:    ScopePerResource,
 		Variants: []string{"a"},
 	}

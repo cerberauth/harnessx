@@ -128,6 +128,7 @@ func aggregateAttempts(attempts []Attempt) Result {
 	for _, a := range attempts {
 		result.Observations = append(result.Observations, a.Observations...)
 		result.Resources = append(result.Resources, a.Resources...)
+		result.Requests += a.Requests
 		if result.Err == nil && a.Err != nil {
 			result.Err = a.Err
 		}

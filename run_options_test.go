@@ -40,10 +40,10 @@ func eqIDs(t *testing.T, got []Check, want ...string) {
 
 func metaChecks() []Check {
 	return []Check{
-		{ID: "low", Run: stubRun, CVSSScore: 3.1, CWEID: "CWE-200", OWASP: "API3:2023"},
-		{ID: "high", Run: stubRun, CVSSScore: 9.1, CWEID: "CWE-345", CAPECID: "CAPEC-31", OWASP: "API2:2023"},
-		{ID: "dep", Run: stubRun, CVSSScore: 0},
-		{ID: "high-with-dep", Run: stubRun, CVSSScore: 8.2, CWEID: "CWE-287", DependsOn: []CheckID{"dep"}},
+		{ID: "low", Run: stubRun, Findings: []Finding{{ID: "low", CVSSScore: 3.1, CWEID: "CWE-200", OWASP: "API3:2023"}}},
+		{ID: "high", Run: stubRun, Findings: []Finding{{ID: "high", CVSSScore: 9.1, CWEID: "CWE-345", CAPECID: "CAPEC-31", OWASP: "API2:2023"}}},
+		{ID: "dep", Run: stubRun},
+		{ID: "high-with-dep", Run: stubRun, Findings: []Finding{{ID: "high-with-dep", CVSSScore: 8.2, CWEID: "CWE-287"}}, DependsOn: []CheckID{"dep"}},
 	}
 }
 
