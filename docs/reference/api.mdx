@@ -443,18 +443,13 @@ type Check struct {
   ID          CheckID
   Name        string
   Description string
-  Link        string
   Tags        []string
   DependsOn   []CheckID
   Conditions  []Condition
 
-  // Security metadata, mirrored from checkdef.CheckDef. Descriptive only;
-  // read by the engine for run-time check selection (WithMinCVSSScore, ...).
-  CVSSVector string
-  CVSSScore  float64
-  CWEID      string
-  CAPECID    string
-  OWASP      string
+  Findings  []Finding
+  Cost      Cost
+  Intrusive bool
 
   Skip SkipDecision
 
@@ -486,10 +481,12 @@ type ResourceCheckFunc func(ctx context.Context, target Target, resource Resourc
 
 **Fields:**
 - `ID`: Unique identifier (required)
-- `Name` / `Description` / `Link` / `Tags`: descriptive metadata (optional)
+- `Name` / `Description` / `Tags`: descriptive metadata (optional)
 - `DependsOn`: IDs of the checks that must finish first (optional)
 - `Conditions`: the check runs only if all of them are true (optional)
-- `CVSSVector` / `CVSSScore` / `CWEID` / `CAPECID` / `OWASP`: security metadata (optional), populated automatically when the check is built from a `CheckDef`; used by the metadata `RunOption`s below
+- `Findings`: the [finding types](#finding) the check can report; empty for reconnaissance. Populated from the finding catalog when the check is built from a `CheckDef`; used by coverage, short-circuit and the metadata `RunOption`s below
+- `Cost`: approximate cost of one run, `Requests` per resource and a `Weight` (`WeightLight`, `WeightMedium`, `WeightHeavy`); orders a level, cheaper first, and drives [`WithBudget`](#withbudget)
+- `Intrusive`: state-changing probes; the check runs after the non-intrusive checks it shares findings with and is skipped when they already observed all its findings
 - `Skip`: a [`SkipDecision`](#skipdecision) evaluated before the check runs (optional)
 - `Scope`: `ScopeGlobal` (default) or `ScopePerResource`
 - `Run`: Function to run for global checks (required if `Scope == ScopeGlobal` and `Variants` is empty)
@@ -512,6 +509,50 @@ type ResourceCheckFunc func(ctx context.Context, target Target, resource Resourc
 
 **Concurrency.** A check holds one slot of `WithMaxConcurrency` for as long as it runs, including while a per-resource check fans out, so up to `WithMaxConcurrency × WithMaxResourceConcurrency` resource invocations can be in flight at once.
 
+### Finding
+
+A finding type: a weakness and its classification. Checks declare the findings they can report, and each `Observation` names one in `FindingID`.
+
+```go
+type FindingID string
+
+type Finding struct {
+  ID          FindingID
+  Name        string
+  Description string
+  Link        string
+  CVSSVector  string
+  CVSSScore   float64
+  CWEID       string
+  CAPECID     string
+  OWASP       string
+  Tags        []string
+  Implies     []FindingID // findings made redundant once this one is observed
+}
+
+type FindingResult struct {
+  FindingID FindingID
+  Status    FindingStatus // FindingFound, FindingClean, FindingCovered, FindingNotTested
+  CoveredBy CheckID
+  Reason    string        // NotTestedError, NotTestedSkipped, NotTestedCancelled, NotTestedFiltered, NotTestedOverBudget
+}
+
+type FindingCoverage struct {
+  Finding   Finding
+  Status    FindingStatus // best outcome: found, then clean, covered, not tested
+  Checks    []CheckID
+  CoveredBy CheckID
+  Reason    string
+  Found, Clean, Covered, NotTested int
+}
+
+func AddRequests(ctx context.Context, n int)
+```
+
+`Result` gains `Findings []FindingResult`, `Requests int` (requests made through `probe` or counted with `AddRequests`), `CoveredBy CheckID` and `ShortCircuit ShortCircuitOutcome` (`skipped`, `would-skip`, `would-skip-missed`). `ScanSummary` gains `Coverage []FindingCoverage`, `Requests`, `ShortCircuit` and `Budget`.
+
+An `Observation` with `Informational` set is a note: it needs no `FindingID`, never counts a finding as found and does not make `Result.Status` failed. The engine fills an observation's empty `FindingID` when its check declares one finding, and drops with `ErrUndeclaredFinding` (on `Result.Err`) an observation naming an undeclared finding or none while several are declared. `Run` fails with `ErrConflictingFinding` when two checks declare one ID with different definitions.
+
 ### SkipDecision
 
 Decides at run time whether a check, or one of its resources, is skipped. The zero value never skips.
@@ -533,34 +574,31 @@ type CheckDef struct {
   ID          string
   Name        string
   Description string
-  Link        string
   Tags        []string
   DependsOn   []string
-  CVSSVector  string
-  CVSSScore   float64
-  CWEID       string
-  CAPECID     string
-  OWASP       string
+  Findings    []string // finding IDs, resolved against a Catalog
+  Cost        CostDef  // requests, weight
+  Intrusive   bool
+  Internal    bool
   Extra       map[string]any // def-specific fields this package doesn't model yet, nested under "extra"
 }
 
 func (d CheckDef) DependsOnIDs() []harnessx.CheckID
+func (d CheckDef) FindingDefs() []FindingDef // attached by Catalog.Resolve
 
 // Copy-and-set helpers, each returning a modified CheckDef:
 func (d CheckDef) WithName(name string) CheckDef
 func (d CheckDef) WithDescription(description string) CheckDef
-func (d CheckDef) WithLink(link string) CheckDef
 func (d CheckDef) WithTags(tags ...string) CheckDef
 func (d CheckDef) WithDependsOn(ids ...string) CheckDef
-func (d CheckDef) WithCVSSVector(vector string) CheckDef
-func (d CheckDef) WithCVSSScore(score float64) CheckDef
-func (d CheckDef) WithCWEID(id string) CheckDef
-func (d CheckDef) WithCAPECID(id string) CheckDef
-func (d CheckDef) WithOWASP(owasp string) CheckDef
+func (d CheckDef) WithFindings(ids ...string) CheckDef
+func (d CheckDef) WithCost(requests int, weight harnessx.Weight) CheckDef
+func (d CheckDef) WithIntrusive(intrusive bool) CheckDef
 func (d CheckDef) WithExtra(extra map[string]any) CheckDef
 
-// Validate reports every problem at once: an empty id, a cvss_score outside
-// [0, 10], an empty or self-referencing depends_on entry, an empty tag.
+// Validate reports every problem at once: an empty id, an empty or
+// self-referencing depends_on entry, an empty or repeated finding, an empty
+// tag, an unknown cost weight or a negative cost.
 func (d CheckDef) Validate() error
 
 func ParseCheckDefYAML(data []byte) (CheckDef, error)
@@ -578,9 +616,47 @@ Each `MustParse*` is the `Parse*` function that panics, prefixed with `pkg`, on 
 
 `NewCheck` and friends copy `Tags`, so changing one check's tags does not change the `CheckDef` or other checks built from it.
 
+### FindingDef and Catalog
+
+`checkdef` package. Finding definitions live in their own files, one per finding, and are loaded into a `Catalog` that check definitions are resolved against.
+
+```go
+type FindingDef struct {
+  ID, Name, Description, Link string
+  CVSSVector string
+  CVSSScore  float64
+  CWEID, CAPECID, OWASP string
+  Tags    []string
+  Implies []string
+}
+
+func (d FindingDef) Validate() error     // id, name and cwe_id required; score matches the vector; implies sane
+func (d FindingDef) ValidateCVSS() error // cvss_score is cvss.Score(cvss_vector)
+func (d FindingDef) Finding() harnessx.Finding
+
+func ParseFindingDefYAML(data []byte) (FindingDef, error)
+func ParseFindingDefTOML(data []byte) (FindingDef, error)
+func ParseFindingDefJSON(data []byte) (FindingDef, error)
+
+func NewCatalog(defs ...FindingDef) (*Catalog, error)
+func LoadCatalog(fsys fs.FS, pattern string) (*Catalog, error) // by extension: .yaml/.yml, .json, .toml
+func MustLoadCatalog(pkg string, fsys fs.FS, pattern string) *Catalog
+
+func (c *Catalog) Get(id string) (FindingDef, bool)
+func (c *Catalog) All() []FindingDef
+func (c *Catalog) Merge(others ...*Catalog) (*Catalog, error) // an ID defined twice is an error
+func (c *Catalog) MustMerge(pkg string, others ...*Catalog) *Catalog
+func (c *Catalog) Validate() error // implies only names known findings
+func (c *Catalog) Resolve(def CheckDef) (CheckDef, error)
+func (c *Catalog) MustResolve(pkg string, def CheckDef) CheckDef
+func (c *Catalog) MustParseCheckDefYAML(pkg string, data []byte) CheckDef
+```
+
+`NewCheck` panics on a `CheckDef` whose findings were not resolved.
+
 ### NewCheck / NewResourceCheck
 
-`checkdef` package. Build a `harnessx.Check` from a `CheckDef` plus a run function, wiring `ID`/`Name`/`Description`/`Link`/`Tags`/`DependsOn` for you. `NewCheck` sets `Scope: ScopeGlobal`; `NewResourceCheck` sets `Scope: ScopePerResource`.
+`checkdef` package. Build a `harnessx.Check` from a `CheckDef` plus a run function, wiring `ID`/`Name`/`Description`/`Tags`/`DependsOn`/`Findings`/`Cost`/`Intrusive` for you. `NewCheck` sets `Scope: ScopeGlobal`; `NewResourceCheck` sets `Scope: ScopePerResource`.
 
 ```go
 func NewCheck(def CheckDef, run harnessx.CheckFunc, opts ...Option) harnessx.Check
@@ -980,7 +1056,27 @@ func WithCVSSVector(vectors ...string) RunOption  // case-insensitive, any of
 func WithCWEID(ids ...string) RunOption           // case-insensitive, any of
 func WithCAPECID(ids ...string) RunOption         // case-insensitive, any of
 func WithOWASP(ids ...string) RunOption           // case-insensitive, any of
+func WithFindingID(ids ...FindingID) RunOption
+func WithoutIntrusive() RunOption
 ```
+
+Each metadata option keeps a check when at least one of its findings matches.
+
+### WithShortCircuit
+
+```go
+func WithShortCircuit(mode ShortCircuitMode) RunOption // ShortCircuitOff (default), ShortCircuitShadow, ShortCircuitOn
+```
+
+With `ShortCircuitOn` a check is skipped, with `CoveredBy` set and its findings `covered`, when no other check depends on it and every finding it can report was already observed, or implied by an observed finding, for the same resource and identities by a check that completed before it started. Checks of a level that share findings run one after the other, cheaper first, then by ID. `ShortCircuitShadow` runs every check and records `would-skip` or `would-skip-missed` in `Result.ShortCircuit`.
+
+### WithBudget
+
+```go
+func WithBudget(requests int) RunOption
+```
+
+Caps the requests of a run. At the start of each level, checks are ranked by uncovered findings per estimated request and kept while the remaining budget allows; checks others depend on and checks without findings always run. The others are skipped with `SkipReasonOverBudget`, their findings `not_tested: over_budget`.
 
 `FilterChecks` applies run options to a slice of checks the way `Run` does and returns the checks that would run, dependencies included:
 

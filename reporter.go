@@ -54,4 +54,12 @@ type ScanSummary struct {
 	Results      []Result
 	Duration     time.Duration
 	Err          error
+
+	// Coverage is the outcome of every finding type the run's checks can
+	// report, and of those whose checks were filtered out, by finding ID.
+	Coverage []FindingCoverage
+	// Requests is the total of Result.Requests.
+	Requests     int
+	ShortCircuit ShortCircuitMode
+	Budget       int
 }

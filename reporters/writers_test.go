@@ -27,18 +27,21 @@ func scanWith(t *testing.T, reporter harnessx.Reporter) harnessx.ScanSummary {
 		},
 		harnessx.Check{
 			ID: "scan", Scope: harnessx.ScopePerResource, DependsOn: []harnessx.CheckID{"discover"},
+			Findings: []harnessx.Finding{{ID: "open-redirect", Name: "Open Redirect", CWEID: "CWE-601"}},
 			RunResource: func(_ context.Context, _ harnessx.Target, r harnessx.Resource, _ harnessx.ResultStore) (harnessx.Result, error) {
 				return harnessx.Result{Observations: []harnessx.Observation{{Title: "open redirect", Description: "on " + r.ID}}}, nil
 			},
 		},
 		harnessx.Check{
 			ID: "broken", Scope: harnessx.ScopeGlobal,
+			Findings: []harnessx.Finding{{ID: "ssrf", Name: "SSRF", CWEID: "CWE-918"}},
 			Run: func(context.Context, harnessx.Target, harnessx.ResultStore) (harnessx.Result, error) {
 				return harnessx.Result{}, errors.New("boom")
 			},
 		},
 		harnessx.Check{
 			ID: "off", Scope: harnessx.ScopeGlobal, Skip: harnessx.SkipAlways("not applicable"),
+			Findings: []harnessx.Finding{{ID: "xss", Name: "XSS", CWEID: "CWE-79"}},
 			Run: func(context.Context, harnessx.Target, harnessx.ResultStore) (harnessx.Result, error) {
 				return harnessx.Result{}, nil
 			},
@@ -64,7 +67,7 @@ func TestTextReporter(t *testing.T) {
 		"scanning " + testTargetURL + ": 4 checks",
 		"PASSED  discover",
 		"FAILED  scan [r1]",
-		"- open redirect: on r1",
+		"- [open-redirect] open redirect: on r1",
 		"ERROR   broken",
 		": boom",
 		"SKIPPED off: not applicable",
@@ -148,5 +151,35 @@ func TestJSONReporter(t *testing.T) {
 	}
 	if _, has := byCheck["off"]["duration_ms"]; has {
 		t.Error("a skipped check should not report a duration")
+	}
+}
+
+func TestReporters_Coverage(t *testing.T) {
+	var text bytes.Buffer
+	scanWith(t, reporters.NewTextReporter(&text))
+	for _, want := range []string{"[open-redirect] open redirect", "found      open-redirect", "not tested ssrf: error", "not tested xss: skipped"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("text output lacks %q:\n%s", want, text.String())
+		}
+	}
+
+	var out bytes.Buffer
+	scanWith(t, reporters.NewJSONReporter(&out))
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	var last struct {
+		Coverage []struct {
+			FindingID string `json:"finding_id"`
+			Status    string `json:"status"`
+			Reason    string `json:"reason"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if len(last.Coverage) != 3 || last.Coverage[0].FindingID != "open-redirect" || last.Coverage[0].Status != "found" || last.Coverage[1].Reason != "error" {
+		t.Errorf("coverage: got %+v", last.Coverage)
+	}
+	if !strings.Contains(out.String(), `"finding_id":"open-redirect","status":"found"`) {
+		t.Errorf("check_complete lacks the finding result:\n%s", out.String())
 	}
 }

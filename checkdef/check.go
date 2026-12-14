@@ -1,6 +1,7 @@
 package checkdef
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -103,6 +104,13 @@ func WithRequiresIdentities(n int) Option {
 }
 
 func buildBase(def CheckDef, opts []Option) harnessx.Check {
+	if len(def.resolved) != len(def.Findings) {
+		panic(fmt.Sprintf("checkdef: check %q has unresolved findings, resolve it with Catalog.Resolve", def.ID))
+	}
+	findings := make([]harnessx.Finding, 0, len(def.resolved))
+	for _, f := range def.resolved {
+		findings = append(findings, f.Finding())
+	}
 	var cfg checkConfig
 	for _, opt := range opts {
 		opt(&cfg)
@@ -111,14 +119,11 @@ func buildBase(def CheckDef, opts []Option) harnessx.Check {
 		ID:          harnessx.CheckID(def.ID),
 		Name:        def.Name,
 		Description: def.Description,
-		Link:        def.Link,
 		Tags:        slices.Clone(def.Tags),
 		DependsOn:   def.DependsOnIDs(),
-		CVSSVector:  def.CVSSVector,
-		CVSSScore:   def.CVSSScore,
-		CWEID:       def.CWEID,
-		CAPECID:     def.CAPECID,
-		OWASP:       def.OWASP,
+		Findings:    findings,
+		Cost:        harnessx.Cost{Requests: def.Cost.Requests, Weight: harnessx.Weight(def.Cost.Weight)},
+		Intrusive:   def.Intrusive,
 		Internal:    def.Internal,
 		Skip:        cfg.skip,
 		Conditions:  cfg.conditions,

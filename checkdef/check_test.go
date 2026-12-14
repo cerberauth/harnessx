@@ -9,7 +9,7 @@ import (
 )
 
 func TestNewCheck(t *testing.T) {
-	def := wantTestCheckDef()
+	def := testCatalog(t).MustResolve("checkdef_test", wantTestCheckDef())
 	run := func(_ context.Context, _ harnessx.Target, _ harnessx.ResultStore) (harnessx.Result, error) {
 		return harnessx.Result{}, nil
 	}
@@ -25,15 +25,11 @@ func TestNewCheck(t *testing.T) {
 	if check.Description != def.Description {
 		t.Errorf("Description: want %q, got %q", def.Description, check.Description)
 	}
-	if check.Link != def.Link {
-		t.Errorf("Link: want %q, got %q", def.Link, check.Link)
+	if len(check.Findings) != 1 || check.Findings[0].ID != testCheckFinding || check.Findings[0].CVSSScore != 9.3 {
+		t.Errorf("Findings: want the resolved %q, got %#v", testCheckFinding, check.Findings)
 	}
-	if check.CVSSVector != def.CVSSVector || check.CVSSScore != def.CVSSScore {
-		t.Errorf("CVSS: want %q/%v, got %q/%v", def.CVSSVector, def.CVSSScore, check.CVSSVector, check.CVSSScore)
-	}
-	if check.CWEID != def.CWEID || check.CAPECID != def.CAPECID || check.OWASP != def.OWASP {
-		t.Errorf("CWE/CAPEC/OWASP: want %q/%q/%q, got %q/%q/%q",
-			def.CWEID, def.CAPECID, def.OWASP, check.CWEID, check.CAPECID, check.OWASP)
+	if check.Cost != (harnessx.Cost{Requests: testCheckRequests, Weight: harnessx.WeightLight}) || !check.Intrusive {
+		t.Errorf("Cost/Intrusive: got %#v/%v", check.Cost, check.Intrusive)
 	}
 	if len(check.DependsOn) != len(def.DependsOn) {
 		t.Fatalf("DependsOn: want %d entries, got %d", len(def.DependsOn), len(check.DependsOn))
@@ -50,7 +46,7 @@ func TestNewCheck(t *testing.T) {
 }
 
 func TestNewCheck_Options(t *testing.T) {
-	def := wantTestCheckDef()
+	def := testCatalog(t).MustResolve("checkdef_test", wantTestCheckDef())
 	run := func(_ context.Context, _ harnessx.Target, _ harnessx.ResultStore) (harnessx.Result, error) {
 		return harnessx.Result{}, nil
 	}
@@ -75,7 +71,7 @@ func TestNewCheck_Options(t *testing.T) {
 }
 
 func TestNewResourceCheck(t *testing.T) {
-	def := wantTestCheckDef()
+	def := testCatalog(t).MustResolve("checkdef_test", wantTestCheckDef())
 	run := func(_ context.Context, _ harnessx.Target, _ harnessx.Resource, _ harnessx.ResultStore) (harnessx.Result, error) {
 		return harnessx.Result{}, nil
 	}
@@ -97,7 +93,7 @@ func TestNewResourceCheck(t *testing.T) {
 }
 
 func TestNewVariantCheck(t *testing.T) {
-	def := wantTestCheckDef()
+	def := testCatalog(t).MustResolve("checkdef_test", wantTestCheckDef())
 	run := func(_ context.Context, _ harnessx.Target, _ string, _ harnessx.ResultStore) (harnessx.Result, error) {
 		return harnessx.Result{}, nil
 	}
@@ -122,7 +118,7 @@ func TestNewVariantCheck(t *testing.T) {
 }
 
 func TestNewVariantCheck_ParallelMode(t *testing.T) {
-	def := wantTestCheckDef()
+	def := testCatalog(t).MustResolve("checkdef_test", wantTestCheckDef())
 	run := func(_ context.Context, _ harnessx.Target, _ string, _ harnessx.ResultStore) (harnessx.Result, error) {
 		return harnessx.Result{}, nil
 	}
@@ -138,7 +134,7 @@ func TestNewVariantCheck_ParallelMode(t *testing.T) {
 }
 
 func TestNewVariantResourceCheck(t *testing.T) {
-	def := wantTestCheckDef()
+	def := testCatalog(t).MustResolve("checkdef_test", wantTestCheckDef())
 	run := func(_ context.Context, _ harnessx.Target, _ harnessx.Resource, _ string, _ harnessx.ResultStore) (harnessx.Result, error) {
 		return harnessx.Result{}, nil
 	}
@@ -173,7 +169,7 @@ func TestNewCheck_Internal(t *testing.T) {
 }
 
 func TestNewResourceCheck_IdentityOptions(t *testing.T) {
-	check := NewResourceCheck(wantTestCheckDef(), func(context.Context, harnessx.Target, harnessx.Resource, harnessx.ResultStore) (harnessx.Result, error) {
+	check := NewResourceCheck(testCatalog(t).MustResolve("checkdef_test", wantTestCheckDef()), func(context.Context, harnessx.Target, harnessx.Resource, harnessx.ResultStore) (harnessx.Result, error) {
 		return harnessx.Result{}, nil
 	}, WithIdentityMode(harnessx.IdentityPairs), WithRequiresIdentities(3))
 	if check.IdentityMode != harnessx.IdentityPairs || check.RequiresIdentities != 3 {

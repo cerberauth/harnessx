@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/cerberauth/harnessx/internal/reqcount"
 )
 
 const (
@@ -235,6 +237,7 @@ func (p *Probe) RoundTrip(req *http.Request) (*http.Response, error) {
 				return nil, err
 			}
 		}
+		reqcount.Add(ctx, 1)
 
 		clone := req.Clone(ctx)
 		if clone.Header.Get("User-Agent") == "" {

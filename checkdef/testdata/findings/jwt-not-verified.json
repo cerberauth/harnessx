@@ -1,0 +1,1 @@
+{"id": "jwt-not-verified", "name": "JWT Signature Not Verified", "cwe_id": "CWE-347", "implies": ["jwt-alg-none"]}

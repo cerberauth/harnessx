@@ -10,8 +10,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/cerberauth/harnessx/internal/reqcount"
 	"github.com/cerberauth/harnessx/internal/semaphore"
 )
 
@@ -281,7 +283,7 @@ func (e *Engine) Run(ctx context.Context, target Target, opts ...RunOption) (Sca
 	if preErr == nil {
 		preErr = cfg.unknownOnly(checks)
 	}
-	return e.run(ctx, target, cfg.filter(checks), cfg.reporters, preErr)
+	return e.run(ctx, target, checks, cfg, cfg.reporters, preErr)
 }
 
 // RunScenario executes the checks in scenario against target using the
@@ -308,7 +310,7 @@ func (e *Engine) RunScenario(ctx context.Context, target Target, scenario Scenar
 	if len(cfg.reporters) > 0 {
 		reporters = cfg.reporters
 	}
-	return e.run(ctx, target, cfg.filter(checks), reporters, cfg.unknownOnly(checks))
+	return e.run(ctx, target, checks, cfg, reporters, cfg.unknownOnly(checks))
 }
 
 // scan is the state of one Run or RunScenario call.
@@ -323,6 +325,17 @@ type scan struct {
 	order map[CheckID]int
 	// internal holds the checks hidden from reporters and the summary.
 	internal map[CheckID]bool
+
+	checks        map[CheckID]Check
+	mode          ShortCircuitMode
+	budget        int
+	used          atomic.Int64
+	implied       map[FindingID][]FindingID
+	intrusive     map[CheckID]bool
+	hasDependents map[CheckID]bool
+	// idx and overBudget are set before a level starts and only read while it runs.
+	idx        coverageIndex
+	overBudget map[CheckID]bool
 
 	mu      sync.Mutex // guards summary
 	summary ScanSummary
@@ -350,8 +363,10 @@ func describeCheck(c Check, i int) string {
 	return fmt.Sprintf("check #%d", i+1)
 }
 
-func (e *Engine) run(ctx context.Context, target Target, checks []Check, callReporters []Reporter, preErr error) (ScanSummary, error) {
+func (e *Engine) run(ctx context.Context, target Target, all []Check, rc runConfig, callReporters []Reporter, preErr error) (ScanSummary, error) {
 	start := time.Now()
+	checks := rc.filter(all)
+	mode := cmp.Or(rc.shortCircuit, ShortCircuitOff)
 
 	s := &scan{
 		cfg:       e.cfg,
@@ -359,7 +374,9 @@ func (e *Engine) run(ctx context.Context, target Target, checks []Check, callRep
 		reporters: e.cfg.reporters,
 		store:     newResultStore(e.cfg.resourceMerge),
 		levelSem:  semaphore.New(e.cfg.maxConcurrency),
-		summary:   ScanSummary{Target: target},
+		summary:   ScanSummary{Target: target, ShortCircuit: mode, Budget: max(rc.budget, 0)},
+		mode:      mode,
+		budget:    rc.budget,
 	}
 	if len(callReporters) > 0 {
 		s.reporters = callReporters
@@ -367,6 +384,7 @@ func (e *Engine) run(ctx context.Context, target Target, checks []Check, callRep
 
 	finalize := func(err error) (ScanSummary, error) {
 		s.sortSummary()
+		s.summarizeFindings(all, checks)
 		s.summary.Duration = time.Since(start)
 		s.summary.Err = err
 		for _, r := range s.reporters {
@@ -387,9 +405,29 @@ func (e *Engine) run(ctx context.Context, target Target, checks []Check, callRep
 	if err := validateChecks(checks); err != nil {
 		return finalize(err)
 	}
-	ordered, err := levels(checks)
+	if err := validateFindings(checks); err != nil {
+		return finalize(err)
+	}
+	dagLevels, err := levels(checks)
 	if err != nil {
 		return finalize(err)
+	}
+	s.implied = implications(checks)
+	s.checks = make(map[CheckID]Check, len(checks))
+	s.intrusive = map[CheckID]bool{}
+	s.hasDependents = map[CheckID]bool{}
+	for _, c := range checks {
+		s.checks[c.ID] = c
+		if c.Intrusive {
+			s.intrusive[c.ID] = true
+		}
+		for _, dep := range c.DependsOn {
+			s.hasDependents[dep] = true
+		}
+	}
+	var ordered [][]Check
+	for _, level := range dagLevels {
+		ordered = append(ordered, splitLevel(level, s.implied, mode != ShortCircuitOff)...)
 	}
 
 	s.order = make(map[CheckID]int, len(checks))
@@ -429,18 +467,24 @@ func (e *Engine) run(ctx context.Context, target Target, checks []Check, callRep
 
 // runLevel runs the checks of one dependency level concurrently, bounded by
 // WithMaxConcurrency, against a snapshot of the results of the earlier levels.
+//
+// Checks acquire their slot in level order (cheaper first, see splitLevel).
 func (s *scan) runLevel(ctx context.Context, level []Check) {
 	snapshot := s.store.snapshot()
+	s.idx = newCoverageIndex(snapshot.Observations(), s.implied, s.intrusive)
+	s.overBudget = s.budgetExclusions(level, snapshot)
 
 	var wg sync.WaitGroup
-	for _, chk := range level {
+	for i, chk := range level {
+		if !s.levelSem.Acquire(ctx.Done()) {
+			for _, rest := range level[i:] {
+				s.recordCancelled(rest)
+			}
+			break
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if !s.levelSem.Acquire(ctx.Done()) {
-				s.recordCancelled(chk)
-				return
-			}
 			defer s.levelSem.Release()
 			s.runCheck(ctx, chk, snapshot)
 		}()
@@ -452,6 +496,9 @@ func (s *scan) runCheck(ctx context.Context, chk Check, snapshot ResultStore) {
 	reason := identitySkipReason(chk, s.target)
 	if reason == "" {
 		reason = chk.skipReason(ctx, s.target, snapshot)
+	}
+	if reason == "" && s.overBudget[chk.ID] {
+		reason = SkipReasonOverBudget
 	}
 	if reason != "" {
 		skipped := Result{CheckID: chk.ID, Skipped: true, SkipReason: reason}
@@ -474,7 +521,7 @@ func (s *scan) runGlobal(ctx context.Context, chk Check, snapshot ResultStore) {
 		sem := semaphore.New(s.resourceConcurrency(chk))
 		result = s.executeIdentities(ctx, chk, nil, snapshot, sem)
 	} else {
-		result = s.execute(ctx, chk, nil, snapshot)
+		result = s.execute(ctx, chk, nil, snapshot, nil)
 	}
 	s.store.set(chk.ID, result)
 	s.store.mergeResources(result.Resources)
@@ -542,7 +589,7 @@ func (s *scan) runPerResource(ctx context.Context, chk Check, snapshot ResultSto
 				result = Result{CheckID: chk.ID, ResourceID: res.ID, Skipped: true, SkipReason: reason}
 			} else {
 				s.reportStart(chk, &res)
-				result = s.execute(ctx, chk, &res, snapshot)
+				result = s.execute(ctx, chk, &res, snapshot, nil)
 				s.store.mergeResources(result.Resources)
 			}
 			s.store.setForResource(chk.ID, res.ID, result)
@@ -575,6 +622,8 @@ func (s *scan) executeIdentities(ctx context.Context, chk Check, res *Resource, 
 	start := time.Now()
 	runs := identityRuns(chk.IdentityMode, s.target.Identities)
 	attempts := make([]Attempt, len(runs))
+	covered := make([]CheckID, len(runs))
+	outcomes := make([]ShortCircuitOutcome, len(runs))
 
 	var wg sync.WaitGroup
 	for i, run := range runs {
@@ -585,12 +634,13 @@ func (s *scan) executeIdentities(ctx context.Context, chk Check, res *Resource, 
 			if !sem.Acquire(ctx.Done()) {
 				r = Result{CheckID: chk.ID, ResourceID: resourceID, Err: ctx.Err()}
 			} else {
-				r = s.execute(run.bind(ctx), chk, res, snapshot)
+				r = s.execute(run.bind(ctx), chk, res, snapshot, run.names)
 				sem.Release()
 			}
 			r.Identities = run.names
 			r.Observations = fillIdentities(r.Observations, run.names)
 			s.store.setForIdentity(chk.ID, resourceID, r)
+			covered[i], outcomes[i] = r.CoveredBy, r.ShortCircuit
 			attempts[i] = Attempt{
 				Identities:   run.names,
 				Observations: r.Observations,
@@ -600,6 +650,7 @@ func (s *scan) executeIdentities(ctx context.Context, chk Check, res *Resource, 
 				Duration:     r.Duration,
 				Data:         r.Data,
 				Err:          r.Err,
+				Requests:     r.Requests,
 			}
 		}()
 	}
@@ -607,6 +658,7 @@ func (s *scan) executeIdentities(ctx context.Context, chk Check, res *Resource, 
 
 	result := aggregateAttempts(attempts)
 	result.CheckID, result.ResourceID, result.Duration = chk.ID, resourceID, time.Since(start)
+	result.CoveredBy, result.ShortCircuit = mergeShortCircuit(covered, outcomes)
 	if len(attempts) > 0 && result.Skipped {
 		result.SkipReason = cmp.Or(attempts[0].SkipReason, "all identities skipped")
 	}
@@ -661,19 +713,43 @@ func (s *scan) sortSummary() {
 // execute runs chk once, for res or, when res is nil, for the whole target. It
 // applies the check's timeout (or the engine default), recovers panics, and
 // fills in the CheckID and ResourceID of the result and of its observations.
-func (s *scan) execute(ctx context.Context, chk Check, res *Resource, snapshot ResultStore) Result {
+func (s *scan) execute(ctx context.Context, chk Check, res *Resource, snapshot ResultStore, identities []string) Result {
+	resourceID := ""
+	if res != nil {
+		resourceID = res.ID
+	}
+	by, outcome := s.shortCircuit(chk, resourceID, identities)
+	if outcome == ShortCircuitSkipped {
+		return Result{CheckID: chk.ID, ResourceID: resourceID, Skipped: true, SkipReason: "covered by " + string(by), CoveredBy: by, ShortCircuit: outcome}
+	}
+
 	timeout := chk.Timeout
 	if timeout == 0 {
 		timeout = s.cfg.defaultTimeout
 	}
-	result := runSafe(ctx, chk.ID, timeout, chk.invoke(s.target, snapshot, res))
+	cctx, counter := reqcount.With(ctx)
+	result := runSafe(cctx, chk.ID, timeout, chk.invoke(s.target, snapshot, res))
+	result.Requests = counter.Load()
+	s.used.Add(int64(result.Requests))
 	result.CheckID = chk.ID
-	if res != nil {
-		result.ResourceID = res.ID
-	}
+	result.ResourceID = resourceID
+	var errs []error
+	var err error
 	result.Observations = fillObservations(result.Observations, result.CheckID, result.ResourceID, "")
+	if result.Observations, err = checkFindings(chk, result.Observations); err != nil {
+		errs = append(errs, err)
+	}
 	for i := range result.Attempts {
 		result.Attempts[i].Observations = fillObservations(result.Attempts[i].Observations, result.CheckID, result.ResourceID, "")
+		if result.Attempts[i].Observations, err = checkFindings(chk, result.Attempts[i].Observations); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		result.Err = errors.Join(append([]error{result.Err}, errs...)...)
+	}
+	if outcome == ShortCircuitWouldSkip {
+		result.CoveredBy, result.ShortCircuit = by, s.shadowOutcome(result.Observations, identities)
 	}
 	return result
 }
@@ -711,6 +787,7 @@ func (s *scan) record(result Result) {
 	if s.internal[result.CheckID] {
 		return
 	}
+	result.Findings = findingResults(s.checks[result.CheckID], result)
 	for _, r := range s.reporters {
 		r.OnCheckComplete(result)
 	}
@@ -744,6 +821,7 @@ func aggregateResources(id CheckID, results []Result, ran []bool, duration time.
 			continue
 		}
 		completed++
+		agg.Requests += r.Requests
 		agg.Observations = append(agg.Observations, r.Observations...)
 		switch {
 		case r.Err != nil:
