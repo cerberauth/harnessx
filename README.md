@@ -159,12 +159,12 @@ type Check struct {
 
 ### Check Definitions
 
-Hand-assembling `ID`, `Name`, `Description`, `Link`, `Tags`, and `DependsOn` in Go gets repetitive for a reusable check package. The `checkdef` subpackage parses that metadata from an embedded YAML, TOML, or JSON file instead:
+Hand-assembling `ID`, `Name`, `Description`, `Tags`, `DependsOn`, `Findings` and `Cost` in Go gets repetitive for a reusable check package. The `checkdef` subpackage parses that metadata from an embedded YAML, TOML, or JSON file instead:
 
 ```go
 import "github.com/cerberauth/harnessx/checkdef"
 
-type CheckDef = checkdef.CheckDef // ID, Name, Description, Link, Tags, DependsOn, CVSSVector, CVSSScore, CWEID, CAPECID, OWASP, Extra
+type CheckDef = checkdef.CheckDef // ID, Name, Description, Tags, DependsOn, Findings, Cost, Intrusive, Internal, Extra
 
 func ParseCheckDefYAML(data []byte) (CheckDef, error)
 func ParseCheckDefTOML(data []byte) (CheckDef, error)
@@ -175,7 +175,7 @@ func MustParseCheckDefYAML(pkg string, data []byte) CheckDef
 func MustParseCheckDefTOML(pkg string, data []byte) CheckDef
 func MustParseCheckDefJSON(pkg string, data []byte) CheckDef
 
-func (d CheckDef) Validate() error // id required, cvss_score in [0, 10], no empty or self depends_on, ...
+func (d CheckDef) Validate() error // id required, no empty or self depends_on, valid findings and cost, ...
 ```
 
 The parsers are strict: an unknown key (a typo such as `depend_on`) is an error rather than a silently dropped field, and the result is checked with `Validate`.
@@ -187,16 +187,14 @@ Each `MustParse*` panics (prefixed with `pkg`) on malformed input — definition
 id: alg_none
 name: "Algorithm None"
 description: "Tests if the server accepts tokens with the algorithm set to 'none'."
-link: "https://example.com/vulnerabilities/jwt-alg-none"
 tags:
   - algorithm
 depends_on:
   - baseline
-cvss_vector: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
-cvss_score: 9.3
-cwe_id: "CWE-345"
-capec_id: "CAPEC-31"
-owasp: "API2:2023"
+findings: [jwt-alg-none]
+cost:
+  requests: 4
+  weight: light
 extra:
   custom_field: custom_value # def-specific fields this package doesn't model yet
 ```
@@ -237,17 +235,33 @@ var Check = checkdef.NewCheck(def, run,
 
 `checkdef` is a separate package (in the same module) from root `harnessx`, so the YAML/TOML parsers are only compiled into binaries that import `checkdef`.
 
-#### CVSS scores
+#### Findings
 
-`cvss.Score` computes the CVSS v4.0 score of a vector exactly as the [FIRST calculator](https://www.first.org/cvss/calculator/4.0) does. `CheckDef.ValidateCVSS` checks that a definition's `cvss_score` matches its `cvss_vector`; call it from a test over every check definition so a hand-written score cannot drift:
+A check is not a finding. Findings are defined in their own files, with the classification, and loaded into a `checkdef.Catalog`; check definitions list the finding IDs they can report and are resolved against it:
+
+```yaml
+# findings/jwt-alg-none.yaml
+id: jwt-alg-none
+name: "JWT None Algorithm Accepted"
+link: "https://example.com/vulnerabilities/jwt-alg-none"
+cvss_vector: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+cvss_score: 9.3
+cwe_id: "CWE-345"
+capec_id: "CAPEC-31"
+owasp: "API2:2023"
+implies: []
+```
 
 ```go
-for _, def := range defs {
-	if err := def.ValidateCVSS(); err != nil {
-		t.Error(err)
-	}
-}
+//go:embed findings/*.yaml
+var files embed.FS
+
+var Catalog = checkdef.MustLoadCatalog("findings", files, "findings/*.yaml")
+
+var def = Catalog.MustParseCheckDefYAML("algnone", checkYAML)
 ```
+
+`cvss.Score` computes the CVSS v4.0 score of a vector exactly as the [FIRST calculator](https://www.first.org/cvss/calculator/4.0) does, and loading a finding fails when its `cvss_score` does not match its `cvss_vector`. Observations name their finding in `FindingID`, each `Result` reports every declared finding as `found`, `clean`, `covered` or `not_tested`, and `ScanSummary.Coverage` rolls them up per finding. `WithShortCircuit`, `WithBudget` and `Check.Intrusive` use findings and `Check.Cost` to skip redundant or expensive checks; see [Concepts](docs/concepts.mdx#findings).
 
 ### Scopes
 
@@ -452,9 +466,9 @@ summary, err := engine.Run(ctx, target, harnessx.WithExclude("slow-check"))
 
 #### Selecting by security metadata
 
-Checks carry `CVSSVector`, `CVSSScore`, `CWEID`, `CAPECID`, and `OWASP` fields
-(populated automatically when a check is built from a `checkdef.CheckDef`). The
-metadata `RunOption`s narrow a run by those fields instead of by ID:
+The metadata `RunOption`s narrow a run by the classification of the findings a
+check can report (a check is kept when one of its findings matches) instead of
+by ID:
 
 ```go
 // Critical findings only this run.
@@ -468,12 +482,13 @@ summary, err := engine.Run(ctx, target,
 
 // Arbitrary predicate.
 summary, err := engine.Run(ctx, target, harnessx.WithFilter(func(c harnessx.Check) bool {
-    return strings.HasPrefix(c.CAPECID, "CAPEC-1")
+    return !c.Intrusive
 }))
 ```
 
 Available: `WithFilter`, `WithMinCVSSScore`, `WithMaxCVSSScore`,
-`WithCVSSScoreRange`, `WithCVSSVector`, `WithCWEID`, `WithCAPECID`, `WithOWASP`.
+`WithCVSSScoreRange`, `WithCVSSVector`, `WithCWEID`, `WithCAPECID`, `WithOWASP`,
+`WithFindingID`, `WithoutIntrusive`.
 They are AND-combined with each other and with `WithOnly`; `WithCWEID` /
 `WithCAPECID` / `WithOWASP` match case-insensitively against any of the values
 passed. **Dependencies are never dropped by a metadata filter** — when a

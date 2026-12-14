@@ -9,27 +9,23 @@ package checkdef
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/cerberauth/harnessx"
-	"github.com/cerberauth/harnessx/cvss"
 )
 
 // CheckDef mirrors the descriptive fields of harnessx.Check (everything
 // except behavior — Skip, Run, RunResource, Scope, Timeout, Concurrency).
+// Findings are finding IDs; resolve them with Catalog.Resolve before NewCheck.
 type CheckDef struct {
 	ID          string   `yaml:"id" toml:"id" json:"id"`
 	Name        string   `yaml:"name" toml:"name" json:"name"`
 	Description string   `yaml:"description" toml:"description" json:"description"`
-	Link        string   `yaml:"link" toml:"link" json:"link"`
 	Tags        []string `yaml:"tags" toml:"tags" json:"tags"`
 	DependsOn   []string `yaml:"depends_on" toml:"depends_on" json:"depends_on"`
-	CVSSVector  string   `yaml:"cvss_vector" toml:"cvss_vector" json:"cvss_vector"`
-	CVSSScore   float64  `yaml:"cvss_score" toml:"cvss_score" json:"cvss_score"`
-	CWEID       string   `yaml:"cwe_id" toml:"cwe_id" json:"cwe_id"`
-	CAPECID     string   `yaml:"capec_id" toml:"capec_id" json:"capec_id"`
-	OWASP       string   `yaml:"owasp" toml:"owasp" json:"owasp"`
+	Findings    []string `yaml:"findings" toml:"findings" json:"findings"`
+	Cost        CostDef  `yaml:"cost" toml:"cost" json:"cost"`
+	Intrusive   bool     `yaml:"intrusive" toml:"intrusive" json:"intrusive"`
 	Internal    bool     `yaml:"internal" toml:"internal" json:"internal"`
 
 	// Extra holds def-specific fields this package doesn't know about yet,
@@ -37,19 +33,48 @@ type CheckDef struct {
 	// YAML/TOML/JSON (none of the three parsers support catch-all/inline
 	// remainder maps consistently).
 	Extra map[string]any `yaml:"extra" toml:"extra" json:"extra"`
+
+	resolved []FindingDef
+}
+
+// CostDef is the declarative form of harnessx.Cost.
+type CostDef struct {
+	Requests int    `yaml:"requests" toml:"requests" json:"requests"`
+	Weight   string `yaml:"weight" toml:"weight" json:"weight"`
+}
+
+// FindingDefs returns the definitions attached by Catalog.Resolve, in the
+// order of Findings.
+func (d CheckDef) FindingDefs() []FindingDef {
+	return d.resolved
 }
 
 // Validate reports every problem that would make d unusable as a check: an
-// empty ID, a CVSSScore outside [0, 10], an empty or self-referencing
-// depends_on entry, or an empty tag. It returns nil for a valid definition. The
+// empty ID, an empty or self-referencing depends_on entry, an empty or
+// repeated finding, an empty tag, or an invalid cost. It returns nil for a valid definition. The
 // Parse* functions call it, so a definition file is checked as it is loaded.
 func (d CheckDef) Validate() error {
 	var errs []error
 	if strings.TrimSpace(d.ID) == "" {
 		errs = append(errs, errors.New("id is required"))
 	}
-	if math.IsNaN(d.CVSSScore) || d.CVSSScore < 0 || d.CVSSScore > 10 {
-		errs = append(errs, fmt.Errorf("cvss_score %v is outside [0, 10]", d.CVSSScore))
+	seen := map[string]bool{}
+	for _, f := range d.Findings {
+		switch {
+		case strings.TrimSpace(f) == "":
+			errs = append(errs, errors.New("findings has an empty entry"))
+		case seen[f]:
+			errs = append(errs, fmt.Errorf("findings lists %q twice", f))
+		}
+		seen[f] = true
+	}
+	switch harnessx.Weight(d.Cost.Weight) {
+	case "", harnessx.WeightLight, harnessx.WeightMedium, harnessx.WeightHeavy:
+	default:
+		errs = append(errs, fmt.Errorf("cost.weight %q is not light, medium or heavy", d.Cost.Weight))
+	}
+	if d.Cost.Requests < 0 {
+		errs = append(errs, fmt.Errorf("cost.requests %d is negative", d.Cost.Requests))
 	}
 	for _, dep := range d.DependsOn {
 		switch {
@@ -66,23 +91,6 @@ func (d CheckDef) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// ValidateCVSS checks that CVSSVector is a valid CVSS v4.0 vector and that
-// CVSSScore is the score the FIRST calculator gives it. A definition without
-// a vector is valid.
-func (d CheckDef) ValidateCVSS() error {
-	if d.CVSSVector == "" {
-		return nil
-	}
-	score, err := cvss.Score(d.CVSSVector)
-	if err != nil {
-		return fmt.Errorf("check %q: %w", d.ID, err)
-	}
-	if math.Abs(score-d.CVSSScore) > 1e-9 {
-		return fmt.Errorf("check %q: cvss_score %v does not match %s, which scores %v", d.ID, d.CVSSScore, d.CVSSVector, score)
-	}
-	return nil
 }
 
 // DependsOnIDs converts DependsOn to []harnessx.CheckID for direct use in
@@ -108,13 +116,6 @@ func (d CheckDef) WithDescription(description string) CheckDef {
 	return d
 }
 
-// WithLink returns a copy of d with Link set, e.g. to point at a
-// deployment-specific advisory page.
-func (d CheckDef) WithLink(link string) CheckDef {
-	d.Link = link
-	return d
-}
-
 // WithTags returns a copy of d with Tags set.
 func (d CheckDef) WithTags(tags ...string) CheckDef {
 	d.Tags = tags
@@ -127,33 +128,23 @@ func (d CheckDef) WithDependsOn(ids ...string) CheckDef {
 	return d
 }
 
-// WithCVSSVector returns a copy of d with CVSSVector set.
-func (d CheckDef) WithCVSSVector(vector string) CheckDef {
-	d.CVSSVector = vector
+// WithFindings returns a copy of d with Findings set. Resolve it again before
+// NewCheck.
+func (d CheckDef) WithFindings(ids ...string) CheckDef {
+	d.Findings = ids
+	d.resolved = nil
 	return d
 }
 
-// WithCVSSScore returns a copy of d with CVSSScore set.
-func (d CheckDef) WithCVSSScore(score float64) CheckDef {
-	d.CVSSScore = score
+// WithCost returns a copy of d with Cost set.
+func (d CheckDef) WithCost(requests int, weight harnessx.Weight) CheckDef {
+	d.Cost = CostDef{Requests: requests, Weight: string(weight)}
 	return d
 }
 
-// WithCWEID returns a copy of d with CWEID set.
-func (d CheckDef) WithCWEID(id string) CheckDef {
-	d.CWEID = id
-	return d
-}
-
-// WithCAPECID returns a copy of d with CAPECID set.
-func (d CheckDef) WithCAPECID(id string) CheckDef {
-	d.CAPECID = id
-	return d
-}
-
-// WithOWASP returns a copy of d with OWASP set.
-func (d CheckDef) WithOWASP(owasp string) CheckDef {
-	d.OWASP = owasp
+// WithIntrusive returns a copy of d with Intrusive set.
+func (d CheckDef) WithIntrusive(intrusive bool) CheckDef {
+	d.Intrusive = intrusive
 	return d
 }
 

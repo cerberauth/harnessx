@@ -39,6 +39,7 @@ type OTelReporter struct {
 	checkDuration      metric.Float64Histogram
 	checkCounter       metric.Int64Counter
 	observationCounter metric.Int64Counter
+	findingCounter     metric.Int64Counter
 	scanDuration       metric.Float64Histogram
 }
 
@@ -96,6 +97,14 @@ func NewOTelReporter(ctx context.Context, tracer trace.Tracer, meter metric.Mete
 		return nil, err
 	}
 
+	findingCounter, err := meter.Int64Counter(
+		prefix+".findings",
+		metric.WithDescription("Number of finding results by finding and status"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	scanDuration, err := meter.Float64Histogram(
 		prefix+".scan.duration",
 		metric.WithDescription("Total scan duration in seconds"),
@@ -112,6 +121,7 @@ func NewOTelReporter(ctx context.Context, tracer trace.Tracer, meter metric.Mete
 		checkDuration:      checkDuration,
 		checkCounter:       checkCounter,
 		observationCounter: observationCounter,
+		findingCounter:     findingCounter,
 		scanDuration:       scanDuration,
 	}, nil
 }
@@ -191,6 +201,14 @@ func (o *OTelReporter) OnCheckComplete(result harnessx.Result) {
 			}
 		}
 
+		span.SetAttributes(attribute.Int("check.requests", result.Requests))
+		if result.CoveredBy != "" {
+			span.SetAttributes(attribute.String("check.covered_by", string(result.CoveredBy)))
+		}
+		if result.ShortCircuit != "" {
+			span.SetAttributes(attribute.String("check.short_circuit", string(result.ShortCircuit)))
+		}
+
 		if result.Err != nil {
 			span.RecordError(result.Err)
 			span.SetStatus(codes.Error, result.Err.Error())
@@ -212,6 +230,15 @@ func (o *OTelReporter) OnCheckComplete(result harnessx.Result) {
 	if started {
 		o.checkDuration.Record(o.baseCtx, result.Duration.Seconds(),
 			metric.WithAttributes(attribute.String("check.id", string(result.CheckID))),
+		)
+	}
+
+	for _, f := range result.Findings {
+		o.findingCounter.Add(o.baseCtx, 1,
+			metric.WithAttributes(
+				attribute.String("finding.id", string(f.FindingID)),
+				attribute.String("status", string(f.Status)),
+			),
 		)
 	}
 
@@ -265,7 +292,15 @@ func (o *OTelReporter) OnScanComplete(summary harnessx.ScanSummary) {
 		attribute.Int("scan.skipped", summary.Skipped),
 		attribute.Int("scan.failed", summary.Failed),
 		attribute.Int("scan.observations", len(summary.Observations)),
+		attribute.Int("scan.requests", summary.Requests),
 	)
+	counts := map[harnessx.FindingStatus]int{}
+	for _, c := range summary.Coverage {
+		counts[c.Status]++
+	}
+	for _, st := range []harnessx.FindingStatus{harnessx.FindingFound, harnessx.FindingClean, harnessx.FindingCovered, harnessx.FindingNotTested} {
+		span.SetAttributes(attribute.Int("scan.findings."+string(st), counts[st]))
+	}
 	if summary.Err != nil {
 		span.RecordError(summary.Err)
 		span.SetStatus(codes.Error, summary.Err.Error())

@@ -58,7 +58,14 @@ func (r *TextReporter) OnCheckComplete(result harnessx.Result) {
 	}
 	b.WriteByte('\n')
 	for _, o := range result.Observations {
-		fmt.Fprintf(&b, "        - %s", o.Title)
+		b.WriteString("        - ")
+		if o.Informational {
+			b.WriteString("(info) ")
+		}
+		if o.FindingID != "" {
+			fmt.Fprintf(&b, "[%s] ", o.FindingID)
+		}
+		b.WriteString(o.Title)
 		if o.Description != "" {
 			fmt.Fprintf(&b, ": %s", o.Description)
 		}
@@ -67,10 +74,25 @@ func (r *TextReporter) OnCheckComplete(result harnessx.Result) {
 	r.printf("%s", b.String())
 }
 
-// OnScanComplete writes the summary line.
+// OnScanComplete writes the coverage of every finding type, then the summary line.
 func (r *TextReporter) OnScanComplete(summary harnessx.ScanSummary) {
-	line := fmt.Sprintf("done in %s: %d executed, %d skipped, %d failed, %d observations",
-		summary.Duration.Round(timeRound), summary.Executed, summary.Skipped, summary.Failed, len(summary.Observations))
+	var b strings.Builder
+	if len(summary.Coverage) > 0 {
+		b.WriteString("coverage:\n")
+	}
+	for _, c := range summary.Coverage {
+		fmt.Fprintf(&b, "  %-10s %s", strings.ReplaceAll(string(c.Status), "_", " "), c.Finding.ID)
+		switch {
+		case c.Status == harnessx.FindingCovered:
+			fmt.Fprintf(&b, ": covered by %s", c.CoveredBy)
+		case c.Status == harnessx.FindingNotTested && c.Reason != "":
+			fmt.Fprintf(&b, ": %s", strings.ReplaceAll(c.Reason, "_", " "))
+		}
+		b.WriteByte('\n')
+	}
+	r.printf("%s", b.String())
+	line := fmt.Sprintf("done in %s: %d executed, %d skipped, %d failed, %d observations, %d requests",
+		summary.Duration.Round(timeRound), summary.Executed, summary.Skipped, summary.Failed, len(summary.Observations), summary.Requests)
 	if summary.Err != nil {
 		line += fmt.Sprintf(" (scan error: %v)", summary.Err)
 	}

@@ -2,6 +2,7 @@ package harnessx
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -12,6 +13,9 @@ type runConfig struct {
 	exclude    map[CheckID]struct{}
 	predicates []func(Check) bool
 	reporters  []Reporter
+
+	shortCircuit ShortCircuitMode
+	budget       int
 }
 
 // RunOption customizes which registered checks execute for a single Engine.Run call.
@@ -55,43 +59,93 @@ func WithFilter(keep func(Check) bool) RunOption {
 	}
 }
 
-// WithMinCVSSScore keeps only checks whose CVSSScore is >= minScore.
+// anyFinding keeps a check when at least one of its findings satisfies keep.
+func anyFinding(keep func(Finding) bool) func(Check) bool {
+	return func(c Check) bool {
+		for _, f := range c.Findings {
+			if keep(f) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// WithMinCVSSScore keeps only checks with a finding whose CVSSScore is >= minScore.
 func WithMinCVSSScore(minScore float64) RunOption {
-	return WithFilter(func(c Check) bool { return c.CVSSScore >= minScore })
+	return WithFilter(anyFinding(func(f Finding) bool { return f.CVSSScore >= minScore }))
 }
 
-// WithMaxCVSSScore keeps only checks whose CVSSScore is <= maxScore.
+// WithMaxCVSSScore keeps only checks with a finding whose CVSSScore is <= maxScore.
 func WithMaxCVSSScore(maxScore float64) RunOption {
-	return WithFilter(func(c Check) bool { return c.CVSSScore <= maxScore })
+	return WithFilter(anyFinding(func(f Finding) bool { return f.CVSSScore <= maxScore }))
 }
 
-// WithCVSSScoreRange keeps only checks whose CVSSScore is within [minScore, maxScore].
+// WithCVSSScoreRange keeps only checks with a finding whose CVSSScore is within [minScore, maxScore].
 func WithCVSSScoreRange(minScore, maxScore float64) RunOption {
-	return WithFilter(func(c Check) bool { return c.CVSSScore >= minScore && c.CVSSScore <= maxScore })
+	return WithFilter(anyFinding(func(f Finding) bool { return f.CVSSScore >= minScore && f.CVSSScore <= maxScore }))
 }
 
-// WithCVSSVector keeps only checks whose CVSSVector equals one of the given
-// vectors, ignoring case.
+// WithCVSSVector keeps only checks with a finding whose CVSSVector equals one
+// of the given vectors, ignoring case.
 func WithCVSSVector(vectors ...string) RunOption {
-	return WithFilter(func(c Check) bool { return inFold(c.CVSSVector, vectors) })
+	return WithFilter(anyFinding(func(f Finding) bool { return inFold(f.CVSSVector, vectors) }))
 }
 
-// WithCWEID keeps only checks whose CWEID matches one of the given IDs
-// (case-insensitive, e.g. "CWE-345").
+// WithCWEID keeps only checks with a finding whose CWEID matches one of the
+// given IDs (case-insensitive, e.g. "CWE-345").
 func WithCWEID(ids ...string) RunOption {
-	return WithFilter(func(c Check) bool { return inFold(c.CWEID, ids) })
+	return WithFilter(anyFinding(func(f Finding) bool { return inFold(f.CWEID, ids) }))
 }
 
-// WithCAPECID keeps only checks whose CAPECID matches one of the given IDs
-// (case-insensitive, e.g. "CAPEC-31").
+// WithCAPECID keeps only checks with a finding whose CAPECID matches one of
+// the given IDs (case-insensitive, e.g. "CAPEC-31").
 func WithCAPECID(ids ...string) RunOption {
-	return WithFilter(func(c Check) bool { return inFold(c.CAPECID, ids) })
+	return WithFilter(anyFinding(func(f Finding) bool { return inFold(f.CAPECID, ids) }))
 }
 
-// WithOWASP keeps only checks whose OWASP identifier matches one of the
-// given values (case-insensitive, e.g. "API2:2023" or "A01:2021").
+// WithOWASP keeps only checks with a finding whose OWASP identifier matches
+// one of the given values (case-insensitive, e.g. "API2:2023" or "A01:2021").
 func WithOWASP(ids ...string) RunOption {
-	return WithFilter(func(c Check) bool { return inFold(c.OWASP, ids) })
+	return WithFilter(anyFinding(func(f Finding) bool { return inFold(f.OWASP, ids) }))
+}
+
+// WithFindingID keeps only checks that can report one of the given findings.
+func WithFindingID(ids ...FindingID) RunOption {
+	return WithFilter(anyFinding(func(f Finding) bool { return slices.Contains(ids, f.ID) }))
+}
+
+// WithoutIntrusive leaves out the checks marked Intrusive.
+func WithoutIntrusive() RunOption {
+	return WithFilter(func(c Check) bool { return !c.Intrusive })
+}
+
+// WithShortCircuit sets the short-circuit mode of a run. With
+// ShortCircuitOn a check is skipped, and reported as covered, when no other
+// check of the run depends on it and every finding it can report was already
+// observed, or implied by an observed finding, for the same resource and
+// identities by a check that completed before it started. Checks of a
+// dependency level that share findings run one after the other, cheaper
+// first, so the decision is deterministic. ShortCircuitShadow orders the
+// checks the same way and runs them all, recording on each Result what would
+// have been skipped. The default is ShortCircuitOff.
+func WithShortCircuit(mode ShortCircuitMode) RunOption {
+	return func(cfg *runConfig) {
+		cfg.shortCircuit = mode
+	}
+}
+
+// WithBudget caps the requests of a run. At the start of each dependency
+// level the checks are ranked by uncovered findings per estimated request
+// (Cost.Requests times resources, variants and identity runs) and kept while
+// the requests left allow it. Checks that others depend on and checks
+// without findings always run. The others are skipped with
+// SkipReasonOverBudget and their findings reported not tested. requests <= 0
+// means no budget.
+func WithBudget(requests int) RunOption {
+	return func(cfg *runConfig) {
+		cfg.budget = requests
+	}
 }
 
 // WithRunReporters sets the reporters that receive the callbacks of this call,

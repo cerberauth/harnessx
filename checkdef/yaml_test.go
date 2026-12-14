@@ -11,20 +11,19 @@ func TestMustParseCheckDefYAML(t *testing.T) {
 id: %s
 name: %q
 description: %q
-link: %q
 tags:
   - %s
 depends_on:
   - %s
   - %s
-cvss_vector: %q
-cvss_score: %v
-cwe_id: %q
-capec_id: %q
-owasp: %q
+findings: [%q]
+cost:
+  requests: %d
+  weight: %q
+intrusive: true
 extra:
   %s: %q
-`, testCheckID, testCheckName, testCheckDescription, testCheckLink, testCheckTag, testCheckDep1, testCheckDep2, testCheckCVSSVector, testCheckCVSSScore, testCheckCWEID, testCheckCAPECID, testCheckOWASP, testCheckExtraKey, testCheckExtraValue))
+`, testCheckID, testCheckName, testCheckDescription, testCheckTag, testCheckDep1, testCheckDep2, testCheckFinding, testCheckRequests, testCheckWeight, testCheckExtraKey, testCheckExtraValue))
 
 	want := wantTestCheckDef()
 

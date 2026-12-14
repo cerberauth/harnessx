@@ -11,18 +11,15 @@ func TestMustParseCheckDefJSON(t *testing.T) {
   "id": %q,
   "name": %q,
   "description": %q,
-  "link": %q,
   "tags": [%q],
   "depends_on": [%q, %q],
-  "cvss_vector": %q,
-  "cvss_score": %v,
-  "cwe_id": %q,
-  "capec_id": %q,
-  "owasp": %q,
+  "findings": [%q],
+  "cost": {"requests": %d, "weight": %q},
+  "intrusive": true,
   "extra": {
     %q: %q
   }
-}`, testCheckID, testCheckName, testCheckDescription, testCheckLink, testCheckTag, testCheckDep1, testCheckDep2, testCheckCVSSVector, testCheckCVSSScore, testCheckCWEID, testCheckCAPECID, testCheckOWASP, testCheckExtraKey, testCheckExtraValue))
+}`, testCheckID, testCheckName, testCheckDescription, testCheckTag, testCheckDep1, testCheckDep2, testCheckFinding, testCheckRequests, testCheckWeight, testCheckExtraKey, testCheckExtraValue))
 
 	want := wantTestCheckDef()
 

@@ -31,11 +31,11 @@ that another selected check `DependsOn` fails the run with `ErrUnknownDependency
 
 ## By security metadata
 
-Every `Check` carries `CVSSVector`, `CVSSScore`, `CWEID`, `CAPECID`, and `OWASP`.
-When a check is built from a `checkdef.CheckDef` these are populated from the
-definition file; otherwise set them on the `Check` literal.
+Every finding carries `CVSSVector`, `CVSSScore`, `CWEID`, `CAPECID`, and `OWASP`. A check matches when at least one of the findings it declares matches; a check without findings never matches.
+When a check is built from a `checkdef.CheckDef` the findings come from the
+finding definition files; otherwise set `Check.Findings` on the literal.
 
-| Option | Keeps checks where |
+| Option | Keeps checks with a finding where |
 | --- | --- |
 | `WithMinCVSSScore(min)` | `CVSSScore >= min` |
 | `WithMaxCVSSScore(max)` | `CVSSScore <= max` |
@@ -44,7 +44,12 @@ definition file; otherwise set them on the `Check` literal.
 | `WithCWEID(id...)` | `CWEID` equals one of `id` (case-insensitive) |
 | `WithCAPECID(id...)` | `CAPECID` equals one of `id` (case-insensitive) |
 | `WithOWASP(id...)` | `OWASP` equals one of `id` (case-insensitive) |
-| `WithFilter(fn)` | `fn(check)` returns true |
+| `WithFindingID(id...)` | `ID` is one of `id` |
+
+`WithFilter(fn)` keeps the checks for which `fn(check)` returns true, and
+`WithoutIntrusive()` leaves out the checks marked `Intrusive`. Findings whose
+checks are all filtered out are reported `not_tested: filtered` in
+`ScanSummary.Coverage`.
 
 ```go
 // Critical-only sweep.
