@@ -256,6 +256,13 @@ func (e *Engine) Register(checks ...Check) error {
 	return nil
 }
 
+// Checks returns the registered checks, in registration order.
+func (e *Engine) Checks() []Check {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return slices.Clone(e.checks)
+}
+
 // Run executes the registered checks against target and returns a summary.
 //
 // Checks are grouped into levels by their DependsOn graph; the checks of a
