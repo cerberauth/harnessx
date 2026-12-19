@@ -115,3 +115,19 @@ func TestWithRunReporters(t *testing.T) {
 		t.Errorf("WithRunReporters must beat Scenario.Reporters: per-run = %d, scenario = %d; want 2 and 1", perRun.completed, perScenario.completed)
 	}
 }
+
+func TestEngineChecks(t *testing.T) {
+	run := func(context.Context, Target, ResultStore) (Result, error) { return Result{}, nil }
+	e := New(WithChecks(Check{ID: "b", Run: run}))
+	if err := e.Register(Check{ID: "a", Run: run}); err != nil {
+		t.Fatal(err)
+	}
+	checks := e.Checks()
+	if len(checks) != 2 || checks[0].ID != "b" || checks[1].ID != "a" {
+		t.Fatalf("Checks() = %v", checks)
+	}
+	checks[0].ID = "changed"
+	if e.Checks()[0].ID != "b" {
+		t.Fatal("Checks() exposes the engine's slice")
+	}
+}

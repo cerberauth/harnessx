@@ -697,6 +697,9 @@ func New(opts ...Option) *Engine
 // Register adds checks to the engine. Returns ErrDuplicateCheckID if any ID conflicts.
 func (e *Engine) Register(checks ...Check) error
 
+// Checks returns the registered checks, in registration order.
+func (e *Engine) Checks() []Check
+
 // Run executes all registered checks against target, optionally narrowed
 // by WithOnly / WithExclude for this call only.
 // Always calls Reporter.OnScanComplete before returning.
