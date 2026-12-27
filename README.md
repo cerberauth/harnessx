@@ -261,7 +261,7 @@ var Catalog = checkdef.MustLoadCatalog("findings", files, "findings/*.yaml")
 var def = Catalog.MustParseCheckDefYAML("algnone", checkYAML)
 ```
 
-`cvss.Score` computes the CVSS v4.0 score of a vector exactly as the [FIRST calculator](https://www.first.org/cvss/calculator/4.0) does, and loading a finding fails when its `cvss_score` does not match its `cvss_vector`. Observations name their finding in `FindingID`, each `Result` reports every declared finding as `found`, `clean`, `covered` or `not_tested`, and `ScanSummary.Coverage` rolls them up per finding. `WithShortCircuit`, `WithBudget` and `Check.Intrusive` use findings and `Check.Cost` to skip redundant or expensive checks; see [Concepts](docs/concepts.mdx#findings).
+`cvss.Score` computes the CVSS v4.0 score of a vector exactly as the [CerberAuth CVSS 4.0 calculator](https://www.cerberauth.com/tools/cvss-calculator/) does, and loading a finding fails when its `cvss_score` does not match its `cvss_vector`. Observations name their finding in `FindingID`, each `Result` reports every declared finding as `found`, `clean`, `covered` or `not_tested`, and `ScanSummary.Coverage` rolls them up per finding. `WithShortCircuit`, `WithBudget` and `Check.Intrusive` use findings and `Check.Cost` to skip redundant or expensive checks; see [Concepts](https://www.cerberauth.com/docs/harnessx/concepts/#findings).
 
 ### Scopes
 
