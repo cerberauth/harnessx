@@ -88,6 +88,10 @@ const (
 // single finding, and rejects the observation otherwise. An Informational
 // observation is a note, not a finding: it needs no FindingID and never
 // counts a finding as found.
+//
+// The engine fills an empty Confidence with Check.Confidence, except on an
+// Informational observation. Set it to say this observation is more or less
+// certain than usual for the check.
 type Observation struct {
 	CheckID     CheckID
 	FindingID   FindingID
@@ -98,6 +102,12 @@ type Observation struct {
 	Description string
 	Evidence    string
 	Metadata    map[string]string
+	Confidence  Confidence
+	// Exchange is the decisive request and response, and Baseline the one it
+	// was compared to when the observation comes from a comparison. Both are
+	// optional. The reporters of this module do not write them.
+	Exchange *Exchange
+	Baseline *Exchange
 
 	Informational bool
 }
@@ -265,6 +275,10 @@ type Check struct {
 	// any is reconnaissance. Run-time selection (WithMinCVSSScore, WithCWEID,
 	// ...) and coverage work on them.
 	Findings []Finding
+	// Confidence is the default confidence of the check's observations, see
+	// Observation.Confidence. It belongs to the check, not to the finding:
+	// several checks can report the same finding with different certainty.
+	Confidence Confidence
 	// Cost is the approximate cost of one run, see Cost.
 	Cost Cost
 	// Intrusive marks a check whose probes change state on the target (cache
@@ -334,6 +348,9 @@ func (c Check) validate() error {
 	}
 	if c.IdentityMode != IdentitiesNone && len(c.Variants) > 0 {
 		return fmt.Errorf("harnessx: check %q sets both Variants and an IdentityMode", c.ID)
+	}
+	if err := c.Confidence.Validate(); err != nil {
+		return fmt.Errorf("harnessx: check %q: %w", c.ID, err)
 	}
 	switch c.Cost.Weight {
 	case "", WeightLight, WeightMedium, WeightHeavy:

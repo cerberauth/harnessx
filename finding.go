@@ -290,19 +290,40 @@ func implications(checks []Check) map[FindingID][]FindingID {
 
 // coverageIndex records, for each (finding, resource, identities), the first
 // check (by check ID) that observed it directly, and the first that covers it
-// through an implication.
+// through an implication, per confidence of the observation.
 type coverageIndex struct {
 	direct  map[coverageKey]CheckID
-	covered map[coverageKey]CheckID
+	covered map[coverageKey]coverers
 	// nonIntrusive is covered restricted to observations of non-intrusive checks.
-	nonIntrusive map[coverageKey]CheckID
+	nonIntrusive map[coverageKey]coverers
+}
+
+// coverers is the smallest ID of the checks covering a finding, indexed by the
+// rank of the observation's Confidence; index 0 is unspecified.
+type coverers [4]CheckID
+
+// atLeast returns the smallest ID among the checks that observed the finding
+// with at least the confidence minimum, and whether there is one.
+func (c coverers) atLeast(minimum Confidence) (CheckID, bool) {
+	var by CheckID
+	for rank, id := range c {
+		if id == "" || (rank > 0 && rank < minimum.rank()) {
+			continue
+		}
+		if by == "" || id < by {
+			by = id
+		}
+	}
+	return by, by != ""
 }
 
 func newCoverageIndex(obs []Observation, implied map[FindingID][]FindingID, intrusive map[CheckID]bool) coverageIndex {
-	idx := coverageIndex{direct: map[coverageKey]CheckID{}, covered: map[coverageKey]CheckID{}, nonIntrusive: map[coverageKey]CheckID{}}
-	put := func(m map[coverageKey]CheckID, k coverageKey, id CheckID) {
-		if prev, ok := m[k]; !ok || id < prev {
-			m[k] = id
+	idx := coverageIndex{direct: map[coverageKey]CheckID{}, covered: map[coverageKey]coverers{}, nonIntrusive: map[coverageKey]coverers{}}
+	put := func(m map[coverageKey]coverers, k coverageKey, rank int, id CheckID) {
+		c := m[k]
+		if c[rank] == "" || id < c[rank] {
+			c[rank] = id
+			m[k] = c
 		}
 	}
 	for _, o := range obs {
@@ -310,16 +331,19 @@ func newCoverageIndex(obs []Observation, implied map[FindingID][]FindingID, intr
 			continue
 		}
 		ik := joinIdentities(o.Identities)
-		put(idx.direct, coverageKey{o.FindingID, o.ResourceID, ik}, o.CheckID)
+		direct := coverageKey{o.FindingID, o.ResourceID, ik}
+		if prev, ok := idx.direct[direct]; !ok || o.CheckID < prev {
+			idx.direct[direct] = o.CheckID
+		}
 		targets := implied[o.FindingID]
 		if len(targets) == 0 {
 			targets = []FindingID{o.FindingID}
 		}
 		for _, f := range targets {
 			k := coverageKey{f, o.ResourceID, ik}
-			put(idx.covered, k, o.CheckID)
+			put(idx.covered, k, o.Confidence.rank(), o.CheckID)
 			if !intrusive[o.CheckID] {
-				put(idx.nonIntrusive, k, o.CheckID)
+				put(idx.nonIntrusive, k, o.Confidence.rank(), o.CheckID)
 			}
 		}
 	}
@@ -327,15 +351,16 @@ func newCoverageIndex(obs []Observation, implied map[FindingID][]FindingID, intr
 }
 
 // coveredBy reports whether every finding of chk is covered for resource and
-// identities in m, and by which check (the smallest ID among the coverers).
-func coveredBy(m map[coverageKey]CheckID, chk Check, resource string, identities []string) (CheckID, bool) {
+// identities in m, and by which check (the smallest ID among the coverers). An
+// observation less certain than chk.Confidence covers nothing for chk.
+func coveredBy(m map[coverageKey]coverers, chk Check, resource string, identities []string) (CheckID, bool) {
 	if len(chk.Findings) == 0 {
 		return "", false
 	}
 	ik := joinIdentities(identities)
 	var by CheckID
 	for _, f := range chk.Findings {
-		id, ok := m[coverageKey{f.ID, resource, ik}]
+		id, ok := m[coverageKey{f.ID, resource, ik}].atLeast(chk.Confidence)
 		if !ok || id == chk.ID {
 			return "", false
 		}

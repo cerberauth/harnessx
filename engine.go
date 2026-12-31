@@ -746,9 +746,15 @@ func (s *scan) execute(ctx context.Context, chk Check, res *Resource, snapshot R
 	if result.Observations, err = checkFindings(chk, result.Observations); err != nil {
 		errs = append(errs, err)
 	}
+	if result.Observations, err = fillConfidence(chk, result.Observations); err != nil && len(result.Attempts) == 0 {
+		errs = append(errs, err)
+	}
 	for i := range result.Attempts {
 		result.Attempts[i].Observations = fillObservations(result.Attempts[i].Observations, result.CheckID, result.ResourceID, "")
 		if result.Attempts[i].Observations, err = checkFindings(chk, result.Attempts[i].Observations); err != nil {
+			errs = append(errs, err)
+		}
+		if result.Attempts[i].Observations, err = fillConfidence(chk, result.Attempts[i].Observations); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -777,6 +783,28 @@ func fillObservations(obs []Observation, id CheckID, resourceID, variant string)
 		o.Variant = cmp.Or(o.Variant, variant)
 	}
 	return out
+}
+
+// fillConfidence returns a copy of obs in which each observation that is not
+// informational and has no confidence gets the check's. An invalid one is
+// replaced by it too, and reported in the error, so the finding is kept.
+func fillConfidence(chk Check, obs []Observation) ([]Observation, error) {
+	if len(obs) == 0 {
+		return obs, nil
+	}
+	var errs []error
+	out := slices.Clone(obs)
+	for i := range out {
+		o := &out[i]
+		if err := o.Confidence.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("harnessx: check %q: %q: %w", chk.ID, o.Title, err))
+			o.Confidence = ""
+		}
+		if !o.Informational {
+			o.Confidence = cmp.Or(o.Confidence, chk.Confidence)
+		}
+	}
+	return out, errors.Join(errs...)
 }
 
 func (s *scan) reportStart(chk Check, res *Resource) {

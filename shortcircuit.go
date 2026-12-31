@@ -63,7 +63,8 @@ func checkFindings(chk Check, obs []Observation) ([]Observation, error) {
 }
 
 // shortCircuit decides whether one run of chk (a resource, an identity run)
-// is skipped as covered, or would be in shadow mode. A check that others
+// is skipped as covered, or would be in shadow mode. An observation less
+// certain than the check's Confidence does not cover it. A check that others
 // depend on is never skipped. An intrusive check is skipped, whatever the
 // mode, when non-intrusive checks cover all its findings.
 func (s *scan) shortCircuit(chk Check, resource string, identities []string) (CheckID, ShortCircuitOutcome) {
@@ -159,9 +160,15 @@ func (s *scan) budgetExclusions(level []Check, snapshot ResultStore) map[CheckID
 		return nil
 	}
 	remaining := s.budget - int(s.used.Load())
-	found := map[FindingID]bool{}
-	for k := range s.idx.covered {
-		found[k.finding] = true
+	found := map[FindingID]coverers{}
+	for k, c := range s.idx.covered {
+		merged := found[k.finding]
+		for rank, id := range c {
+			if id != "" {
+				merged[rank] = id
+			}
+		}
+		found[k.finding] = merged
 	}
 	type candidate struct {
 		chk   Check
@@ -177,7 +184,7 @@ func (s *scan) budgetExclusions(level []Check, snapshot ResultStore) map[CheckID
 		}
 		value := 0
 		for _, f := range c.Findings {
-			if !found[f.ID] {
+			if _, ok := found[f.ID].atLeast(c.Confidence); !ok {
 				value++
 			}
 		}

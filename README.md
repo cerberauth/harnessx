@@ -164,7 +164,7 @@ Hand-assembling `ID`, `Name`, `Description`, `Tags`, `DependsOn`, `Findings` and
 ```go
 import "github.com/cerberauth/harnessx/checkdef"
 
-type CheckDef = checkdef.CheckDef // ID, Name, Description, Tags, DependsOn, Findings, Cost, Intrusive, Internal, Extra
+type CheckDef = checkdef.CheckDef // ID, Name, Description, Tags, DependsOn, Findings, Confidence, Cost, Intrusive, Internal, Extra
 
 func ParseCheckDefYAML(data []byte) (CheckDef, error)
 func ParseCheckDefTOML(data []byte) (CheckDef, error)
@@ -192,6 +192,7 @@ tags:
 depends_on:
   - baseline
 findings: [jwt-alg-none]
+confidence: confirmed
 cost:
   requests: 4
   weight: light
@@ -262,6 +263,25 @@ var def = Catalog.MustParseCheckDefYAML("algnone", checkYAML)
 ```
 
 `cvss.Score` computes the CVSS v4.0 score of a vector exactly as the [CerberAuth CVSS 4.0 calculator](https://www.cerberauth.com/tools/cvss-calculator/) does, and loading a finding fails when its `cvss_score` does not match its `cvss_vector`. Observations name their finding in `FindingID`, each `Result` reports every declared finding as `found`, `clean`, `covered` or `not_tested`, and `ScanSummary.Coverage` rolls them up per finding. `WithShortCircuit`, `WithBudget` and `Check.Intrusive` use findings and `Check.Cost` to skip redundant or expensive checks; see [Concepts](https://www.cerberauth.com/docs/harnessx/concepts/#findings).
+
+#### Confidence
+
+`Check.Confidence` (`confidence` in a check definition) says how sure the check's observations are:
+
+| Level | Meaning |
+|---|---|
+| `confirmed` | Observed and verified (against a baseline, a callback, a cracked secret), or a plain fact of the response, such as a missing header |
+| `firm` | Strong signal from one response, not verified |
+| `tentative` | Heuristic, or a legitimate target could answer the same |
+| empty | Unspecified, passes every filter |
+
+The engine fills an observation's empty `Confidence` with its check's, except on informational observations, and a check can set it to raise or lower it for one observation. It belongs to the check rather than the finding, so several checks can report the same finding with different certainty. With short-circuit, or for an intrusive check, an observation less certain than a check's confidence does not cover it.
+
+#### Proof
+
+An observation can carry its decisive request and response in `Exchange`, and in `Baseline` the one it was compared to. `NewExchange` records them, bodies capped at `MaxExchangeBodySize`. They hold the credentials sent: redact them before writing a report. The reporters of this module do not write them.
+
+A check whose verdict comes from comparing responses repeats the decisive request with `Confirm`: a verdict which does not hold is dropped, and one which cannot be repeated, after an error or a `429`, is at most `firm`. A check testing throttling or blocking uses `ConfirmVerdict`, where a `429` is an answer like any other. A `tentative` check passes its level to both, as an empty one is lowered to `firm`.
 
 ### Scopes
 

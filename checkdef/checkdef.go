@@ -24,6 +24,7 @@ type CheckDef struct {
 	Tags        []string `yaml:"tags" toml:"tags" json:"tags"`
 	DependsOn   []string `yaml:"depends_on" toml:"depends_on" json:"depends_on"`
 	Findings    []string `yaml:"findings" toml:"findings" json:"findings"`
+	Confidence  string   `yaml:"confidence" toml:"confidence" json:"confidence"`
 	Cost        CostDef  `yaml:"cost" toml:"cost" json:"cost"`
 	Intrusive   bool     `yaml:"intrusive" toml:"intrusive" json:"intrusive"`
 	Internal    bool     `yaml:"internal" toml:"internal" json:"internal"`
@@ -51,7 +52,7 @@ func (d CheckDef) FindingDefs() []FindingDef {
 
 // Validate reports every problem that would make d unusable as a check: an
 // empty ID, an empty or self-referencing depends_on entry, an empty or
-// repeated finding, an empty tag, or an invalid cost. It returns nil for a valid definition. The
+// repeated finding, an unknown confidence, an empty tag, or an invalid cost. It returns nil for a valid definition. The
 // Parse* functions call it, so a definition file is checked as it is loaded.
 func (d CheckDef) Validate() error {
 	var errs []error
@@ -67,6 +68,9 @@ func (d CheckDef) Validate() error {
 			errs = append(errs, fmt.Errorf("findings lists %q twice", f))
 		}
 		seen[f] = true
+	}
+	if err := harnessx.Confidence(d.Confidence).Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("confidence: %w", err))
 	}
 	switch harnessx.Weight(d.Cost.Weight) {
 	case "", harnessx.WeightLight, harnessx.WeightMedium, harnessx.WeightHeavy:
@@ -133,6 +137,12 @@ func (d CheckDef) WithDependsOn(ids ...string) CheckDef {
 func (d CheckDef) WithFindings(ids ...string) CheckDef {
 	d.Findings = ids
 	d.resolved = nil
+	return d
+}
+
+// WithConfidence returns a copy of d with Confidence set.
+func (d CheckDef) WithConfidence(confidence harnessx.Confidence) CheckDef {
+	d.Confidence = string(confidence)
 	return d
 }
 
