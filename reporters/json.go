@@ -45,6 +45,7 @@ type jsonObservation struct {
 	Description string            `json:"description,omitempty"`
 	Evidence    string            `json:"evidence,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
+	Confidence  string            `json:"confidence,omitempty"`
 
 	Informational bool `json:"informational,omitempty"`
 }
@@ -145,6 +146,7 @@ func (r *JSONReporter) OnCheckComplete(result harnessx.Result) {
 			Description: o.Description,
 			Evidence:    o.Evidence,
 			Metadata:    o.Metadata,
+			Confidence:  string(o.Confidence),
 
 			Informational: o.Informational,
 		})

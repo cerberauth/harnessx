@@ -69,6 +69,9 @@ func (r *TextReporter) OnCheckComplete(result harnessx.Result) {
 		if o.Description != "" {
 			fmt.Fprintf(&b, ": %s", o.Description)
 		}
+		if o.Confidence != "" {
+			fmt.Fprintf(&b, " (%s)", o.Confidence)
+		}
 		b.WriteByte('\n')
 	}
 	r.printf("%s", b.String())

@@ -122,6 +122,7 @@ func buildBase(def CheckDef, opts []Option) harnessx.Check {
 		Tags:        slices.Clone(def.Tags),
 		DependsOn:   def.DependsOnIDs(),
 		Findings:    findings,
+		Confidence:  harnessx.Confidence(def.Confidence),
 		Cost:        harnessx.Cost{Requests: def.Cost.Requests, Weight: harnessx.Weight(def.Cost.Weight)},
 		Intrusive:   def.Intrusive,
 		Internal:    def.Internal,
